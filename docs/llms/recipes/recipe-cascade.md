@@ -149,6 +149,21 @@ callers read `on_result` instead.
 | `escalated` | property: more than one tier ran |
 | `to_dict()` | JSON-serialisable dict, includes `escalated`, omits `exception` |
 
+## Logging each run as a route record
+
+`route_log_sink(source=..., project=None, command=("llm-snitch", "route-log"))` returns an
+`on_result` callback. It pipes `route_record(result, source=...)` as JSON to the command on
+stdin. The record holds the entry tier (the first tier that ran), the final tier, `PASS` or
+`FAIL`, and each tier it tried. An `on_exhausted` answer counts as `FAIL`. When the command is not on
+PATH the sink logs one warning and records nothing. A failed send never discards the answer.
+
+```python
+from promptchain.utils.cascade import cascade, route_log_sink
+
+step = cascade(tiers, check=check, name="answer",
+               on_result=route_log_sink(source="my-pipeline"))
+```
+
 ## When every tier fails
 
 - `on_exhausted=<Branch>` runs on the original input and the cascade returns its text.

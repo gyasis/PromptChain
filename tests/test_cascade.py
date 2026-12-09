@@ -318,3 +318,43 @@ def test_sync_chain_with_cascade_step():
     step = cascade([lambda s: "bad", lambda s: "ok big"], check=lambda i, o: "ok" in o, name="t")
     chain = PromptChain(models=[], instructions=[step])
     assert chain.process_prompt("q") == "ok big"
+
+
+def test_route_record_pass_after_escalation():
+    step = cascade([Tier("no", "cheap"), Tier("ok", "top")], check=contains_ok, name="t")
+    run(step("q"))
+    from promptchain.utils.cascade import route_record
+    rec = route_record(step.last_result, source="test")
+    assert (rec["entry_tier"], rec["final_tier"], rec["outcome"]) == ("cheap", "top", "PASS")
+    assert [t["tier"] for t in rec["tiers"]] == ["cheap", "top"]
+    json.dumps(rec)
+
+
+def test_route_record_exhausted_is_fail():
+    step = cascade([Tier("no", "cheap")], check=contains_ok, name="t",
+                   on_exhausted=lambda s: "fallback")
+    run(step("q"))
+    from promptchain.utils.cascade import route_record
+    rec = route_record(step.last_result, source="test")
+    assert (rec["outcome"], rec["final_tier"]) == ("FAIL", "on_exhausted")
+
+
+def test_route_log_sink_pipes_json_to_command(tmp_path, monkeypatch):
+    out = tmp_path / "got.json"
+    fake = tmp_path / "fake-snitch"
+    fake.write_text(f"#!/bin/sh\ncat > {out}\n")
+    fake.chmod(0o755)
+    monkeypatch.setenv("PATH", f"{tmp_path}:/usr/bin:/bin")
+    from promptchain.utils.cascade import route_log_sink
+    step = cascade([Tier("ok", "cheap")], check=contains_ok, name="t",
+                   on_result=route_log_sink(source="test", command=("fake-snitch", "route-log")))
+    run(step("q"))
+    assert json.loads(out.read_text())["entry_tier"] == "cheap"
+
+
+def test_route_log_sink_without_command_keeps_answer(monkeypatch):
+    monkeypatch.setenv("PATH", "/nonexistent")
+    from promptchain.utils.cascade import route_log_sink
+    step = cascade([Tier("ok", "cheap")], check=contains_ok, name="t",
+                   on_result=route_log_sink(source="test", command=("no-such-snitch",)))
+    assert run(step("q")) == "ok"
