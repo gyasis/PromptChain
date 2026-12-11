@@ -27,7 +27,10 @@ every attempt.
 from __future__ import annotations
 
 import inspect
+import json
 import logging
+import shutil
+import subprocess
 import time
 from dataclasses import dataclass, field, fields
 from typing import Any, Awaitable, Callable, List, Optional, Sequence, Tuple, Union
@@ -248,6 +251,61 @@ def cascade(
     _cascade_step.last_result = None
     _cascade_step.__name__ = f"cascade_{name}"
     return _cascade_step
+
+
+def route_record(result: CascadeResult, *, source: str, project: Optional[str] = None) -> dict:
+    """One route record for ``llm-snitch route-log``: entry tier, every tier tried, outcome."""
+    first = result.attempts[0].label if result.attempts else None
+    passed = result.output is not None and result.answered_by not in (None, "on_exhausted")
+    return {
+        "source": source,
+        "project": project,
+        "objective": result.name,
+        "entry_tier": first,
+        "entry_source": "cascade",
+        "final_tier": result.answered_by,
+        "outcome": "PASS" if passed else "FAIL",
+        "tiers": [
+            {"tier": a.label, "passed": a.passed, "reason": a.reason,
+             "elapsed_s": a.elapsed_s, "error": a.error}
+            for a in result.attempts
+        ],
+        "duration_s": round(sum(a.elapsed_s for a in result.attempts), 3),
+    }
+
+
+def route_log_sink(
+    *,
+    source: str,
+    project: Optional[str] = None,
+    command: Sequence[str] = ("llm-snitch", "route-log"),
+    timeout_s: float = 30,
+) -> Callable[[CascadeResult], None]:
+    """An ``on_result`` callback that sends each cascade run to ``llm-snitch route-log``.
+
+    It pipes ``route_record(...)`` as JSON to ``command`` on stdin. When the command is not
+    on PATH it logs one warning and records nothing. A failed send logs a warning and never
+    raises, so the cascade answer always stands.
+    """
+    exe = shutil.which(command[0])
+    if exe is None:
+        logger.warning("route_log_sink: %s is not on PATH; cascade runs are not logged", command[0])
+
+    def _sink(result: CascadeResult) -> None:
+        if exe is None:
+            return
+        payload = json.dumps(route_record(result, source=source, project=project), default=str)
+        try:
+            proc = subprocess.run([exe, *command[1:]], input=payload, capture_output=True,
+                                  text=True, timeout=timeout_s, check=False)
+        except (OSError, subprocess.TimeoutExpired) as e:
+            logger.warning("route_log_sink: %s failed: %s", command[0], e)
+            return
+        if proc.returncode != 0:
+            logger.warning("route_log_sink: %s exited %d: %s", command[0], proc.returncode,
+                           proc.stderr.strip()[:300])
+
+    return _sink
 
 
 def _html_escape(text: str) -> str:
