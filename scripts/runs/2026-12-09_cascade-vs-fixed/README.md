@@ -29,6 +29,9 @@ python3 scripts/runs/2026-12-09_cascade-vs-fixed/run.py \
 Models and thinking switches come from `ralph-tiers.json` (the `artisan` role). The script
 names no model. Each routed run goes to `llm-snitch route-log` (source `promptchain-mbpp`).
 
+When the governor refuses a local model for lack of free memory (`model_too_large`), the tier
+waits 120 s and retries, up to 30 times. The routed arm then climbs only on a failed test.
+
 **Expected output:** one `[i/N]` progress line per task with both arms' results and an ETA.
 At the end it prints a JSON summary per arm: tasks passed, wall time and answering tier. Per
 model it adds the calls, completion tokens, reasoning characters, seconds and errors.

@@ -24,6 +24,12 @@ from promptchain import PromptChain
 from promptchain.utils.cascade import CascadeExhausted, cascade, route_log_sink
 
 CHECK_TIMEOUT_SEC = 15
+# The governor refuses a local model while the Mac lacks free memory and asks for a
+# retry after 120 s. The routed arm waits instead of escalating, so a climb always
+# means a failed test.
+REFUSAL_MARK = "model_too_large"
+REFUSAL_WAIT_SEC = 120
+REFUSAL_MAX_WAITS = 30
 CALLS: list = []
 
 
@@ -44,14 +50,22 @@ def make_tier(tier: dict, api_base: str):
 
     async def _run(prompt: str) -> str:
         t0 = time.time()
-        call = {"model": model, "think": think}
+        call = {"model": model, "think": think, "refusal_waits": 0}
         CALLS.append(call)
-        try:
-            resp = await litellm.acompletion(model=f"ollama_chat/{model}",
-                                             messages=[{"role": "user", "content": prompt}], **params)
-        except Exception as e:
-            call.update(error=f"{type(e).__name__}: {e}"[:300], seconds=round(time.time() - t0, 2))
-            raise
+        while True:
+            try:
+                resp = await litellm.acompletion(model=f"ollama_chat/{model}",
+                                                 messages=[{"role": "user", "content": prompt}], **params)
+                break
+            except Exception as e:
+                if REFUSAL_MARK in str(e) and call["refusal_waits"] < REFUSAL_MAX_WAITS:
+                    call["refusal_waits"] += 1
+                    print(f"  governor refused {model} (no free memory); wait {call['refusal_waits']}"
+                          f"/{REFUSAL_MAX_WAITS}, {REFUSAL_WAIT_SEC}s", flush=True)
+                    await asyncio.sleep(REFUSAL_WAIT_SEC)
+                    continue
+                call.update(error=f"{type(e).__name__}: {e}"[:300], seconds=round(time.time() - t0, 2))
+                raise
         msg, usage = resp.choices[0].message, getattr(resp, "usage", None)
         call.update(prompt_tokens=getattr(usage, "prompt_tokens", None),
                     completion_tokens=getattr(usage, "completion_tokens", None),
